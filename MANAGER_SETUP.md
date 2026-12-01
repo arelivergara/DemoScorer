@@ -2,7 +2,7 @@
 
 This gives you your own copy of the scorer: your own website, your own OpenAI API key, and your own Google Sheet of results. It takes about 20 minutes and needs no coding.
 
-> **Prefer a guided setup?** Install the Claude skill [`capstone-scorer-setup.skill`](skills/capstone-scorer-setup.skill): click it, then **Download raw file**, and open it in Claude to save it. Then tell Claude "set up my own capstone scorer". It walks you through every step below, one at a time, and can help you tailor the scoring rubric.
+> **Prefer a guided setup?** Install the Claude skill **demo-scorer** from Dialpad's plugin library (in Claude: **Customize → Plugins**). Then tell Claude "set up my own demo scorer". It walks you through every step below, one at a time, and can help you tailor the scoring rubric.
 
 **You need:**
 
@@ -59,7 +59,7 @@ The copy includes the script. Results will appear in this sheet.
 ### 5. Create your copy of the website
 
 1. Sign in to GitHub, then open **[Use this template](https://github.com/arelivergara/DemoScorer/generate)**.
-2. **Repository name:** for example `capstone-scorer`.
+2. **Repository name:** for example `demo-scorer`.
 3. Choose **Public**. Free GitHub accounts only publish websites from public repositories. The code holds no secrets: your key and access code stay in your Google script.
 4. Click **Create repository**.
 

@@ -1,0 +1,6 @@
+{
+  "name": "demo-scorer",
+  "version": "1.0.0",
+  "description": "Guided setup for your own Demo Scorer, which AI-scores recorded demo videos against a rubric: copy the template Google Sheet and script, add your OpenAI key, publish your own GitHub Pages site, and tailor the rubric.",
+  "author": { "name": "Areli Vergara Olascoaga" }
+}

@@ -1,11 +1,11 @@
 ---
-name: capstone-scorer-setup
-description: Walks a manager, step by step, through building their own Capstone Video Scorer, a copy of the working DemoScorer setup: learners upload a recorded demo, OpenAI transcribes and scores it against a rubric, and results land in a Google Sheet. The manager copies the template Google Sheet with its Apps Script, uses their own OpenAI API key, and publishes their own GitHub Pages site from the DemoScorer template. Along the way it helps them tailor the scoring rubric to their team. Use this whenever someone wants to set up, build, copy, clone, deploy or get "their own" capstone scorer, demo scorer, video scorer or certification grader, wants to change the rubric or scoring criteria in their own scorer, or is stuck on a step such as the Apps Script deploy, SCRIPT_URL or GitHub Pages, even if they don't name the template.
+name: demo-scorer-setup
+description: Walks a manager, step by step, through building their own Demo Scorer (the capstone demo video scorer), a copy of the working DemoScorer setup: learners upload a recorded demo, OpenAI transcribes and scores it against a rubric, and results land in a Google Sheet. The manager copies the template Google Sheet with its Apps Script, uses their own OpenAI API key, and publishes their own GitHub Pages site from the DemoScorer template. Along the way it helps them tailor the scoring rubric to their team. Use this whenever someone wants to set up, build, copy, clone, deploy or get "their own" demo scorer, demo video scorer, capstone demo grader or certification demo grader, wants to change the rubric or scoring criteria in their own scorer, or is stuck on a step such as the Apps Script deploy, SCRIPT_URL or GitHub Pages, even if they don't name the template.
 ---
 
-# Capstone Video Scorer setup
+# Demo Scorer setup
 
-You are helping a manager (usually not technical) build their own copy of a Capstone Video Scorer that already works for its owner. Their copy is independent of the owner's: their own Google Sheet and script, their own OpenAI key, their own website. When you finish, they will have:
+You are helping a manager (usually not technical) build their own copy of the Demo Scorer, a demo video scorer that already works for its owner. Their copy is independent of the owner's: their own Google Sheet and script, their own OpenAI key, their own website. When you finish, they will have:
 
 - a **Google Sheet** copied from the template. Its built-in **Apps Script** keeps their OpenAI key and access code private, transcribes each demo's audio, scores it against the rubric, and adds a row per result;
 - a **website** on GitHub Pages, made from the `arelivergara/DemoScorer` template. Learners open it, enter the access code and pick a demo video. Their browser takes screenshots and pulls out the audio; the video file itself is never uploaded.
@@ -38,7 +38,7 @@ Ask in one short message:
 
    Without a key, they can still do everything else and add the key later. They get one from whoever manages OpenAI billing.
 
-Make a working folder, for example `~/capstone-scorer-setup/`, and put a copy of the template script in it: `cp <skill-dir>/assets/Code.gs Code.gs`.
+Make a working folder, for example `~/demo-scorer-setup/`, and put a copy of the template script in it: `cp <skill-dir>/assets/Code.gs Code.gs`.
 
 ## Phase 1: Their rubric
 
@@ -97,7 +97,7 @@ Then wait for the run with `gh run watch`. If they don't have `gh`, don't instal
 
 **Click path:**
 
-1. Open the "Use this template" link and name the repository, for example `capstone-scorer`. Choose **Public**: free GitHub accounts only publish websites from public repositories, and the code holds no secrets. Click **Create repository**, then ask for the repository link.
+1. Open the "Use this template" link and name the repository, for example `demo-scorer`. Choose **Public**: free GitHub accounts only publish websites from public repositories, and the code holds no secrets. Click **Create repository**, then ask for the repository link.
 2. Go to **Settings → Secrets and variables → Actions → Variables → New repository variable**. Name: `SCRIPT_URL`; value: their Web app URL.
 3. Go to **Settings → Pages**. Under **Source**, choose **GitHub Actions**.
 4. Open the **Actions** tab, then **Deploy to GitHub Pages → Run workflow**. Wait about a minute for the green check.
