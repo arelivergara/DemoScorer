@@ -4,6 +4,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,9 @@ SCORING_MODEL = os.getenv("SCORING_MODEL", "claude-opus-5-5")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")  # optional: required on uploads when set
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")  # required to list all submissions
 STATIC_DIR = Path(os.getenv("STATIC_DIR", "./static")).resolve()
+# Google Sheet tracking: URL of the Apps Script web app bound to the sheet, plus a shared secret.
+SHEET_WEBHOOK_URL = os.getenv("SHEET_WEBHOOK_URL", "")
+SHEET_WEBHOOK_SECRET = os.getenv("SHEET_WEBHOOK_SECRET", "")
 
 _claude: Optional[anthropic.Anthropic] = None
 
@@ -378,10 +382,51 @@ def score_submission(metadata: Dict[str, Any], transcript: str, frame_analysis: 
     )
 
 
+def send_to_sheet(row: Dict[str, Any], score: Optional[Dict[str, Any]], error: Optional[str]) -> Optional[str]:
+    """Append one result row to the Google Sheet. Returns an error string, or None on success/skip."""
+    if not SHEET_WEBHOOK_URL:
+        return None
+    payload = {
+        "secret": SHEET_WEBHOOK_SECRET,
+        "submissionId": row["id"],
+        "submittedAt": row["created_at"],
+        "scoredAt": now_iso(),
+        "learnerName": row["learner_name"],
+        "learnerEmail": row["learner_email"],
+        "partnerTeam": row["partner_team"],
+        "recordingLink": row["recording_link"],
+        "videoFilename": row["video_filename"],
+        "status": "failed" if error else "complete",
+        "error": error or "",
+        "score": score or {},
+    }
+    req = urllib.request.Request(
+        SHEET_WEBHOOK_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = resp.read().decode("utf-8", "replace")
+        if '"ok":true' not in body.replace(" ", ""):
+            return f"Sheet rejected the row: {body[:300]}"
+    except Exception as exc:  # noqa: BLE001
+        return f"Could not write to Google Sheet: {exc}"
+    return None
+
+
+def get_row(submission_id: str) -> sqlite3.Row:
+    with db() as conn:
+        return conn.execute("SELECT * FROM submissions WHERE id = ?", (submission_id,)).fetchone()
+
+
 def process_video_submission(submission_id: str, video_path: Path) -> None:
+    work_dir = video_path.parent
+    score: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
     try:
         update_submission(submission_id, status="processing_audio")
-        work_dir = video_path.parent
         audio_chunks = extract_audio_chunks(video_path, work_dir)
 
         update_submission(submission_id, status="transcribing")
@@ -395,22 +440,27 @@ def process_video_submission(submission_id: str, video_path: Path) -> None:
         frame_analysis = analyze_frames(frames)
         update_submission(submission_id, frame_analysis_json=json.dumps(frame_analysis))
 
-        with db() as conn:
-            row = conn.execute("SELECT * FROM submissions WHERE id = ?", (submission_id,)).fetchone()
+        row = get_row(submission_id)
         metadata = {
             "submissionId": submission_id,
             "learnerName": row["learner_name"],
-            "learnerEmail": row["learner_email"],
             "partnerTeam": row["partner_team"],
-            "recordingLink": row["recording_link"],
             "videoFilename": row["video_filename"],
         }
 
         update_submission(submission_id, status="scoring")
         score = score_submission(metadata, transcript, frame_analysis)
         update_submission(submission_id, status="complete", score_json=json.dumps(score))
-    except Exception as exc:
-        update_submission(submission_id, status="failed", error=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+        update_submission(submission_id, status="failed", error=error)
+    finally:
+        # Videos, audio and frames are only needed while scoring: delete them.
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+    sheet_error = send_to_sheet(get_row(submission_id), score, error)
+    if sheet_error:
+        update_submission(submission_id, error=((error + " | ") if error else "") + sheet_error)
 
 
 @app.get("/api/health")

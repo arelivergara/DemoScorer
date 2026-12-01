@@ -11,11 +11,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-ENV WHISPER_MODEL=base.en
+ENV WHISPER_MODEL=base.en HF_HOME=/opt/models
 # Pre-download the Whisper model so the first submission doesn't wait on it.
 RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL}', device='cpu', compute_type='int8')"
+RUN chmod -R a+rX /opt/models
 COPY backend/main.py .
 COPY --from=frontend /app/dist ./static
-ENV APP_DATA_DIR=/data STATIC_DIR=/app/static PORT=8000
+# Working files are temporary: each video is deleted after it is scored.
+ENV APP_DATA_DIR=/tmp/capstone STATIC_DIR=/app/static PORT=8000
 EXPOSE 8000
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT}"]

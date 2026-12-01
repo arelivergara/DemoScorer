@@ -10,5 +10,3 @@ services:
       FRAME_EVERY_SECONDS: "30"
       MAX_FRAMES_TO_ANALYZE: "16"
       AUDIO_SEGMENT_SECONDS: "900"
-    volumes:
-      - ./data:/data

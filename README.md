@@ -1,3 +1,10 @@
+---
+title: Capstone Video Scorer
+sdk: docker
+app_port: 8000
+pinned: false
+---
+
 # Dialpad SMB Capstone Video Scorer
 
 Learners upload a recorded demo; the app scores it against the Dialpad SMB capstone rubric.
@@ -11,14 +18,23 @@ Pipeline (all server-side):
 
 ## Architecture
 
-One Docker image (`Dockerfile`): the React UI (`frontend/`) is built and served by the FastAPI app (`backend/main.py`), which also stores submissions in SQLite under `/data`.
+One Docker image (`Dockerfile`): the React UI (`frontend/`) is built and served by the FastAPI app (`backend/main.py`). Scores go to a Google Sheet; nothing is kept long-term on the server.
 
-## Deploy to Render (hosted, nothing runs locally)
+## Score tracking (Google Sheet)
 
-1. Push this folder to a GitHub repository (`.env` and `data/` are git-ignored).
-2. In Render: New > Blueprint, pick the repo. `render.yaml` creates the web service with a 20 GB disk at `/data`.
-3. Set `ANTHROPIC_API_KEY` (and optionally `ACCESS_CODE`) when prompted. Render generates `ADMIN_TOKEN`.
-4. Open the `.onrender.com` URL Render gives you.
+Videos, audio and frames are deleted as soon as a submission is scored (or fails). Each result is appended as a row to a Google Sheet:
+
+1. Open the tracking sheet > Extensions > Apps Script, paste `google-sheet/Code.gs`, save.
+2. Project Settings > Script properties: add `SHEET_SECRET` with a long random value.
+3. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Copy the web app URL.
+4. On the server set `SHEET_WEBHOOK_URL` to that URL and `SHEET_WEBHOOK_SECRET` to the same secret.
+
+## Deploy to Hugging Face Spaces (free)
+
+1. Create a Space: SDK = Docker, hardware = CPU basic (free).
+2. Upload this folder's files (not `data/`, `.env`, or `node_modules/`).
+3. Space Settings > Variables and secrets: add secrets `ANTHROPIC_API_KEY`, `SHEET_WEBHOOK_URL`, `SHEET_WEBHOOK_SECRET`, and `ACCESS_CODE`.
+4. The Space builds and serves the app at its `*.hf.space` URL.
 
 ## Run locally (optional)
 
@@ -40,7 +56,8 @@ WHISPER_MODEL=default base.en (small.en is more accurate, slower)
 FRAME_EVERY_SECONDS=default 30
 MAX_FRAMES_TO_ANALYZE=default 16
 AUDIO_SEGMENT_SECONDS=default 900
-APP_DATA_DIR=default ./data (/data in Docker)
+SHEET_WEBHOOK_URL / SHEET_WEBHOOK_SECRET=Google Sheet tracking (see above)
+APP_DATA_DIR=temporary working folder, default /tmp/capstone in Docker
 ```
 
 ## Submission workflow
