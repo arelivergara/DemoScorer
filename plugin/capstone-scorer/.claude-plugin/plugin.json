@@ -1,0 +1,6 @@
+{
+  "name": "capstone-scorer",
+  "version": "1.0.0",
+  "description": "Guided setup for your own Capstone Video Scorer: copy the template Google Sheet and script, add your OpenAI key, publish your own GitHub Pages site, and tailor the scoring rubric.",
+  "author": { "name": "Areli Vergara Olascoaga" }
+}
