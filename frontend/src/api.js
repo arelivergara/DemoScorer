@@ -1,4 +1,4 @@
-// Talks to the Google Apps Script web app (which holds the Anthropic key and writes the sheet).
+// Talks to the Google Apps Script web app (which holds the OpenAI key and writes the sheet).
 export const SCRIPT_URL = import.meta.env.VITE_SCRIPT_URL || '';
 
 export async function callScript(action, body) {

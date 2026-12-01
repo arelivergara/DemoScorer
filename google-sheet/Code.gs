@@ -1,18 +1,18 @@
 /**
  * Capstone Video Scorer – server side (Google Apps Script, bound to the score sheet).
  *
- * The GitHub Pages site sends screenshots + a transcript here. This script keeps the Anthropic
- * API key secret, asks Claude to review and score the demo, appends a row to the sheet, and
+ * The GitHub Pages site sends screenshots + a transcript here. This script keeps the OpenAI
+ * API key secret, asks the model to review and score the demo, appends a row to the sheet, and
  * returns the score to the browser.
  *
  * Setup: Project Settings > Script properties:
- *   ANTHROPIC_API_KEY  (required)
+ *   OPENAI_API_KEY     (required)
  *   ACCESS_CODE        (required – learners type this on the site)
- *   CLAUDE_MODEL       (optional, default claude-opus-5-5)
+ *   OPENAI_MODEL       (optional, default gpt-5.6-terra)
  * Then Deploy > New deployment > Web app, Execute as: Me, Who has access: Anyone.
  */
 
-var DEFAULT_MODEL = 'claude-opus-5-5';
+var DEFAULT_MODEL = 'gpt-5.6-terra';
 
 var HEADERS = [
   'Scored at', 'Submitted at', 'Submission ID', 'Learner name', 'Learner email', 'Partner / team',
@@ -50,7 +50,7 @@ var FRAME_PROMPT =
   'live monitoring/listen, whisper/barge/takeover, Live CSAT/sentiment, AI Scorecards, AI Playbooks, Custom Moments. ' +
   'Only report what is actually visible on screen. Use the frame labels given above each image.';
 
-// ---------- JSON schemas for Claude's structured output ----------
+// ---------- JSON schemas for the model's structured output ----------
 
 function intFields_(names) {
   var props = {};
@@ -146,17 +146,17 @@ function doPost(e) {
   }
 }
 
-// ---------- Claude calls ----------
+// ---------- OpenAI calls ----------
 
 function analyzeFrames_(frames) {
   if (!frames.length) return { evidence: [] };
   var content = [];
   frames.forEach(function (f) {
     content.push({ type: 'text', text: 'Frame ' + f.label });
-    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: f.data } });
+    content.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + f.data, detail: 'high' } });
   });
   content.push({ type: 'text', text: FRAME_PROMPT });
-  return callClaude_(content, FRAME_SCHEMA, null, 'low');
+  return callModel_([{ role: 'user', content: content }], FRAME_SCHEMA, 'frame_evidence');
 }
 
 function scoreSubmission_(req) {
@@ -167,40 +167,47 @@ function scoreSubmission_(req) {
     transcript: req.transcript || '',
     frameAnalysis: req.frameAnalysis || {}
   };
-  return callClaude_(JSON.stringify(payload), SCORE_SCHEMA, SCORING_SYSTEM_PROMPT, 'low');
+  return callModel_([
+    { role: 'system', content: SCORING_SYSTEM_PROMPT },
+    { role: 'user', content: JSON.stringify(payload) }
+  ], SCORE_SCHEMA, 'capstone_score');
 }
 
-function callClaude_(content, schema, system, effort) {
+function callModel_(messages, schema, schemaName) {
   var props = PropertiesService.getScriptProperties();
-  var key = props.getProperty('ANTHROPIC_API_KEY');
-  if (!key) throw new Error('ANTHROPIC_API_KEY is not set in Script properties.');
+  var key = props.getProperty('OPENAI_API_KEY');
+  if (!key) throw new Error('OPENAI_API_KEY is not set in Script properties.');
   var body = {
-    model: props.getProperty('CLAUDE_MODEL') || DEFAULT_MODEL,
-    max_tokens: 16000,
-    fallbacks: 'default',
-    output_config: { effort: effort, format: { type: 'json_schema', schema: schema } },
-    messages: [{ role: 'user', content: content }]
+    model: props.getProperty('OPENAI_MODEL') || DEFAULT_MODEL,
+    messages: messages,
+    max_completion_tokens: 16000,
+    reasoning_effort: 'low', // keeps each call well inside Apps Script's ~60s fetch limit
+    response_format: { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: schema } }
   };
-  if (system) body.system = system;
+  var resp = post_(key, body);
+  // Some models don't accept reasoning_effort; retry once without it.
+  if (resp.status === 400 && /reasoning_effort/.test(resp.text)) {
+    delete body.reasoning_effort;
+    resp = post_(key, body);
+  }
+  var data = JSON.parse(resp.text);
+  if (resp.status !== 200) throw new Error('OpenAI API error ' + resp.status + ': ' + ((data.error && data.error.message) || resp.text.slice(0, 300)));
+  var choice = data.choices && data.choices[0];
+  if (!choice) throw new Error('OpenAI returned no answer.');
+  if (choice.message.refusal) throw new Error('The model declined to process this request.');
+  if (choice.finish_reason === 'length') throw new Error('The model response was cut off.');
+  return JSON.parse(choice.message.content);
+}
 
-  var resp = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+function post_(key, body) {
+  var resp = UrlFetchApp.fetch('https://api.openai.com/v1/chat/completions', {
     method: 'post',
     contentType: 'application/json',
-    headers: {
-      'x-api-key': key,
-      'anthropic-version': '2026-10-21',
-      'anthropic-beta': 'server-side-fallback-2026-07-01'
-    },
+    headers: { Authorization: 'Bearer ' + key },
     payload: JSON.stringify(body),
     muteHttpExceptions: true
   });
-  var status = resp.getResponseCode();
-  var data = JSON.parse(resp.getContentText());
-  if (status !== 200) throw new Error('Claude API error ' + status + ': ' + ((data.error && data.error.message) || resp.getContentText().slice(0, 300)));
-  if (data.stop_reason === 'refusal') throw new Error('Claude declined to process this request.');
-  if (data.stop_reason === 'max_tokens') throw new Error('Claude response was cut off.');
-  var text = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
-  return JSON.parse(text);
+  return { status: resp.getResponseCode(), text: resp.getContentText() };
 }
 
 // ---------- Sheet ----------

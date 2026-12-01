@@ -5,12 +5,12 @@ A website (hosted free on GitHub Pages) where learners upload a recorded demo an
 ## How it works
 
 1. **In the learner's browser:** screenshots are taken from the video (up to 16) and the audio is transcribed with Whisper running locally in the browser. The video never leaves their computer.
-2. **Google Apps Script** (attached to the score sheet) receives the screenshots and transcript, calls Claude (`claude-opus-5-5`) with the Anthropic API key it keeps secret, and appends the result to the sheet.
+2. **Google Apps Script** (attached to the score sheet) receives the screenshots and transcript, calls OpenAI (`gpt-5.6-terra` by default) with the API key it keeps secret, and appends the result to the sheet.
 3. The score report is shown to the learner to screenshot.
 
 ```
 frontend/                 the website (React + Vite), built and published by GitHub Actions
-google-sheet/Code.gs      the Apps Script: access code check, Claude calls, sheet logging
+google-sheet/Code.gs      the Apps Script: access code check, OpenAI calls, sheet logging
 .github/workflows/pages.yml  builds and deploys the site on every push to main
 ```
 
@@ -20,9 +20,9 @@ google-sheet/Code.gs      the Apps Script: access code check, Claude calls, shee
 
 1. Open the score sheet > **Extensions > Apps Script**. Replace the editor contents with `google-sheet/Code.gs` and save.
 2. **Project Settings > Script properties**, add:
-   - `ANTHROPIC_API_KEY` – your Anthropic API key
+   - `OPENAI_API_KEY` – your OpenAI API key
    - `ACCESS_CODE` – the code learners must type on the site
-   - `CLAUDE_MODEL` – optional, defaults to `claude-opus-5-5`
+   - `OPENAI_MODEL` – optional, defaults to `gpt-5.6-terra`
 3. **Deploy > New deployment > Web app**. Execute as: **Me**. Who has access: **Anyone**. Authorize, then copy the **Web app URL** (ends in `/exec`).
 
 After editing the script later, use **Deploy > Manage deployments > Edit > New version** so the same URL picks up the change.
@@ -96,5 +96,5 @@ For best results:
 ## Notes
 
 - Anyone with the site link can open it; only people with the access code can score. The access code is checked by the Apps Script, not the page.
-- Each Apps Script call to Claude must finish within about 60 seconds, so scoring uses `effort: low`. If scores time out, reduce screenshots or switch `CLAUDE_MODEL`.
+- Each Apps Script call to OpenAI must finish within about 60 seconds, so scoring uses `reasoning_effort: low`. If scores time out, reduce screenshots or switch `OPENAI_MODEL`.
 - Apps Script quotas (per Google account) limit daily executions and URL fetches; check them if many learners submit at once.

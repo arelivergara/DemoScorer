@@ -10,7 +10,7 @@ const STEPS = [
   ['audio', 'Extracting audio'],
   ['model', 'Loading speech-to-text model (first time only)'],
   ['transcribe', 'Transcribing the talk track'],
-  ['analyze', 'Reviewing screenshots with Claude'],
+  ['analyze', 'Reviewing screenshots with AI'],
   ['score', 'Scoring against the rubric'],
 ];
 
@@ -201,7 +201,7 @@ function App() {
         <h1>Capstone Video Scorer</h1>
         <p>
           Upload your recorded demo. Your browser captures screenshots and transcribes the talk track,
-          then Claude scores it against the Dialpad SMB capstone rubric. Your video is never uploaded or stored.
+          then AI scores it against the Dialpad SMB capstone rubric. Your video is never uploaded or stored.
         </p>
       </section>
 
