@@ -2,6 +2,9 @@
 
 A website (hosted free on GitHub Pages) where learners upload a recorded demo and get it scored against the Dialpad SMB capstone rubric. Every result is logged to a Google Sheet.
 
+
+> **Want your own copy?** Follow **[MANAGER_SETUP.md](MANAGER_SETUP.md)**. You'll get your own site, API key, and results sheet in about 20 minutes, with no coding.
+
 ## How it works
 
 1. **In the learner's browser:** screenshots are taken from the video (up to 16) and the audio is extracted and split into 4-minute WAV chunks. The video file itself is never uploaded.
