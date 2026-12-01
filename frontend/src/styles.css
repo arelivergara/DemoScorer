@@ -51,3 +51,5 @@ li { margin-bottom: 8px; line-height: 1.45; }
 .step.active { color: #172033; font-weight: 700; }
 .step.active::before { border-color: #172033; border-top-color: transparent; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.evidence { color: #667085; font-style: normal; font-size: .85rem; }
+h3 small { color: #667085; font-weight: 600; margin-left: 6px; }

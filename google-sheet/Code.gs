@@ -1,71 +1,169 @@
 /**
  * Capstone Video Scorer – server side (Google Apps Script, bound to the score sheet).
  *
- * The GitHub Pages site sends screenshots + a transcript here. This script keeps the OpenAI
- * API key secret, asks the model to review and score the demo, appends a row to the sheet, and
- * returns the score to the browser.
+ * The GitHub Pages site sends audio chunks, screenshots and learner details here. This script keeps
+ * the OpenAI API key secret, transcribes the audio, asks the model to review the screenshots and
+ * score the demo against RUBRIC (below), appends a row to the sheet, and returns the score.
  *
  * Setup: Project Settings > Script properties:
- *   OPENAI_API_KEY     (required)
- *   ACCESS_CODE        (required – learners type this on the site)
- *   OPENAI_MODEL       (optional, default gpt-5.6-terra)
+ *   OPENAI_API_KEY          (required)
+ *   ACCESS_CODE             (required – learners type this on the site)
+ *   OPENAI_MODEL            (optional, default gpt-5.6-terra)
  *   OPENAI_TRANSCRIBE_MODEL (optional, default gpt-4o-transcribe)
- * Then Deploy > New deployment > Web app, Execute as: Me, Who has access: Anyone.
+ * Run `authorize` once from the editor, then Deploy > New deployment > Web app,
+ * Execute as: Me, Who has access: Anyone.
+ *
+ * To change what is scored, edit only the RUBRIC block. Points are added up by this script, so the
+ * totals always match the rubric. The sheet's header row updates itself on the next submission.
  */
+
+// ===== RUBRIC START =====
+var RUBRIC = {
+  "title": "Dialpad SMB Contact Center capstone demo",
+  "vocabulary": "AI Transcripts, AI Live Coach Cards, Real-Time Assist, Analytics, live monitoring, whisper, barge, takeover, AI Scorecards, AI Playbooks, Custom Moments, Live CSAT, SMB customer pain points",
+  "sections": [
+    {
+      "name": "Talk Track",
+      "source": "transcript",
+      "criteria": [
+        { "id": "openingSmb", "label": "Opening and SMB context", "points": 10, "lookFor": "Introduces the audience, an SMB scenario and its pain points, and an agenda." },
+        { "id": "callTalkTrack", "label": "Phone call / contact center talk track", "points": 6, "lookFor": "Explains the contact center call flow and why it matters to the SMB." },
+        { "id": "aiTranscriptsTalk", "label": "AI Transcripts explanation", "points": 8, "lookFor": "Explains AI Transcripts and the value of transcripts and AI insights." },
+        { "id": "coachCardsTalk", "label": "AI Live Coach Cards explanation", "points": 8, "lookFor": "Explains Live Coach Cards, what triggers them and the real-time coaching value." },
+        { "id": "analyticsTalk", "label": "Analytics explanation", "points": 6, "lookFor": "Connects analytics KPIs to SMB outcomes." },
+        { "id": "monitoringTalk", "label": "Live monitoring explanation", "points": 6, "lookFor": "Explains live monitoring / listen-in for supervisors." },
+        { "id": "whisperBargeTalk", "label": "Whisper / barge / takeover explanation", "points": 6, "lookFor": "Explains when a supervisor would whisper, barge or take over a call." }
+      ]
+    },
+    {
+      "name": "Visual Evidence",
+      "source": "screenshots",
+      "criteria": [
+        { "id": "callVisual", "label": "Contact center call shown", "points": 7, "lookFor": "Contact center workspace with an active call." },
+        { "id": "aiTranscriptsVisual", "label": "AI Transcript shown", "points": 7, "lookFor": "A live or post-call AI transcript on screen." },
+        { "id": "coachCardsVisual", "label": "AI Live Coach Card shown", "points": 7, "lookFor": "A Live Coach Card appearing during a call." },
+        { "id": "analyticsVisual", "label": "Analytics shown", "points": 6, "lookFor": "Analytics or dashboard screens." },
+        { "id": "monitoringVisual", "label": "Live monitoring shown", "points": 7, "lookFor": "Supervisor listening in to a live call." },
+        { "id": "whisperBargeVisual", "label": "Whisper / barge / takeover shown", "points": 6, "lookFor": "Whisper, barge or takeover controls being used." }
+      ]
+    },
+    {
+      "name": "Submission Completeness",
+      "source": "both",
+      "criteria": [
+        { "id": "transcriptUsable", "label": "Clear, usable audio", "points": 5, "lookFor": "The transcript is clear enough to follow the talk track." },
+        { "id": "screensUsable", "label": "Clear, readable screen recording", "points": 5, "lookFor": "Screenshots are readable and show the product." }
+      ]
+    }
+  ],
+  "extraCredit": [
+    { "id": "liveCsat", "label": "Live CSAT / sentiment", "points": 3, "lookFor": "Shows or explains live CSAT or sentiment." },
+    { "id": "aiScorecards", "label": "AI Scorecards", "points": 3, "lookFor": "Shows or explains AI Scorecards." },
+    { "id": "aiPlaybooks", "label": "AI Playbooks", "points": 3, "lookFor": "Shows or explains AI Playbooks." },
+    { "id": "customMoments", "label": "Custom Moments", "points": 3, "lookFor": "Shows or explains Custom Moments." },
+    { "id": "personalized", "label": "Personalized talk track", "points": 3, "lookFor": "Tailors the story to a specific customer rather than a generic script." }
+  ],
+  "resultBands": [
+    { "label": "Strong Pass", "minPercent": 90 },
+    { "label": "Pass", "minPercent": 75 },
+    { "label": "Needs Practice", "minPercent": 60 },
+    { "label": "Redo Required", "minPercent": 0 }
+  ],
+  "scoringNotes": "Be fair but strict: give full points only when the evidence is clear. 'Mentioned only' items get partial credit at most. If the audio or screen is unclear, say so in the feedback rather than guessing."
+};
+// ===== RUBRIC END =====
 
 var DEFAULT_MODEL = 'gpt-5.6-terra';
 var DEFAULT_TRANSCRIBE_MODEL = 'gpt-4o-transcribe';
-var TRANSCRIBE_PROMPT =
-  'This is a Dialpad SMB Contact Center capstone demo. The learner may mention AI Transcripts, ' +
-  'AI Live Coach Cards, Real-Time Assist, Analytics, live monitoring, whisper, barge, takeover, ' +
-  'AI Scorecards, AI Playbooks, Custom Moments, Live CSAT, and SMB customer pain points.';
+var EVIDENCE_LABELS = ['Evidence verified', 'Mentioned only', 'Missing', 'Unable to assess'];
+var BASE_HEADERS = ['Scored at', 'Submitted at', 'Submission ID', 'Learner name', 'Learner email', 'Partner / team',
+  'Recording link', 'Video file', 'Status', 'Error'];
 
-var HEADERS = [
-  'Scored at', 'Submitted at', 'Submission ID', 'Learner name', 'Learner email', 'Partner / team',
-  'Recording link', 'Video file', 'Status', 'Error',
-  'Result', 'Required score (/100)', 'Extra credit (/15)', 'Final score (/115)',
-  'Opening & SMB context (/10)', 'Contact center talk track (/6)', 'AI Transcripts talk track (/8)',
-  'AI Live Coach Cards talk track (/8)', 'Analytics talk track (/6)', 'Live monitoring talk track (/6)',
-  'Whisper/barge/takeover talk track (/6)', 'Visual evidence (/40)', 'Submission completeness (/10)',
-  'Visual: contact center call (/7)', 'Visual: AI Transcripts (/7)', 'Visual: AI Live Coach Cards (/7)',
-  'Visual: analytics (/6)', 'Visual: live monitoring (/7)', 'Visual: whisper/barge/takeover (/6)',
-  'Checklist: contact center call', 'Checklist: AI Transcripts', 'Checklist: AI Live Coach Cards',
-  'Checklist: analytics', 'Checklist: live monitoring', 'Checklist: whisper/barge/takeover',
-  'EC: Live CSAT/sentiment', 'EC: AI Scorecards', 'EC: AI Playbooks', 'EC: Custom Moments',
-  'EC: Personalized talk track', 'Summary', 'What went well', 'Required improvements', 'Recommendation'
-];
+// ---------- Rubric helpers ----------
 
-var SCORING_SYSTEM_PROMPT = [
-  'Score a Dialpad SMB Contact Center capstone demo. Required score is 100 points.',
-  '',
-  'A. Talk Track (50 pts): Opening/SMB (10), Phone call (6), AI Transcripts (8), Coach Cards (8), Analytics (6), Monitoring (6), Whisper/barge/takeover (6).',
-  'B. Visual Evidence (40 pts): Contact center (7), AI Transcripts (7), Coach Cards (7), Analytics (6), Monitoring (7), Whisper/barge/takeover (6).',
-  'C. Completeness (10 pts): Transcript (5), Frame analysis (5).',
-  'Extra Credit (up to 15): CSAT (3), Scorecards (3), Playbooks (3), Custom Moments (3), Personalized talk (3).',
-  '',
-  'Evidence: Evidence verified | Mentioned only | Missing | Unable to assess.',
-  'Pass: Strong Pass (90+) | Pass (75-89) | Needs Practice (60-74) | Redo Required (below 60).',
-  '',
-  'Point values in each breakdown must stay within the ranges above, and the totals must add up.',
-  'requiredScore = sum of scoreBreakdown; finalScore = requiredScore + extraCredit.'
-].join('\n');
-
-var FRAME_PROMPT =
-  'These are screenshots sampled from a Dialpad SMB Contact Center demo recording. For each frame, list any ' +
-  'visible evidence of these categories: contact center call UI, AI Transcripts, AI Live Coach Cards, Analytics, ' +
-  'live monitoring/listen, whisper/barge/takeover, Live CSAT/sentiment, AI Scorecards, AI Playbooks, Custom Moments. ' +
-  'Only report what is actually visible on screen. Use the frame labels given above each image.';
-
-// ---------- JSON schemas for the model's structured output ----------
-
-function intFields_(names) {
-  var props = {};
-  names.forEach(function (n) { props[n] = { type: 'integer' }; });
-  return { type: 'object', properties: props, required: names, additionalProperties: false };
+function allCriteria_() {
+  var list = [];
+  RUBRIC.sections.forEach(function (s) { s.criteria.forEach(function (c) { list.push({ section: s.name, c: c }); }); });
+  return list;
 }
 
-var CHECKLIST_KEYS = ['contactCenterCall', 'aiTranscripts', 'aiLiveCoachCards', 'analyticsOverview', 'liveMonitoringListen', 'whisperBargeTakeover'];
-var EVIDENCE_LABELS = ['Evidence verified', 'Mentioned only', 'Missing', 'Unable to assess'];
+function requiredMax_() {
+  return allCriteria_().reduce(function (a, x) { return a + x.c.points; }, 0);
+}
+
+function extraMax_() {
+  return (RUBRIC.extraCredit || []).reduce(function (a, c) { return a + c.points; }, 0);
+}
+
+function headers_() {
+  var h = BASE_HEADERS.concat(['Result', 'Required score (/' + requiredMax_() + ')', 'Extra credit (/' + extraMax_() + ')',
+    'Final score (/' + (requiredMax_() + extraMax_()) + ')']);
+  RUBRIC.sections.forEach(function (s) {
+    h.push(s.name + ' total');
+    s.criteria.forEach(function (c) { h.push(s.name + ': ' + c.label + ' (/' + c.points + ')'); });
+  });
+  (RUBRIC.extraCredit || []).forEach(function (c) { h.push('Extra credit: ' + c.label + ' (/' + c.points + ')'); });
+  allCriteria_().forEach(function (x) { h.push('Evidence: ' + x.c.label); });
+  return h.concat(['Summary', 'What went well', 'Required improvements', 'Recommendation']);
+}
+
+function rubricText_() {
+  var lines = ['Rubric for a ' + RUBRIC.title + '. Required score: ' + requiredMax_() + ' points. Extra credit: up to ' + extraMax_() + ' points.', ''];
+  RUBRIC.sections.forEach(function (s) {
+    var total = s.criteria.reduce(function (a, c) { return a + c.points; }, 0);
+    var src = s.source === 'transcript' ? 'judge from the transcript' : s.source === 'screenshots' ? 'judge from the screenshot evidence' : 'judge from transcript and screenshots';
+    lines.push(s.name + ' (' + total + ' pts, ' + src + '):');
+    s.criteria.forEach(function (c) { lines.push('- ' + c.id + ': ' + c.label + ' (0-' + c.points + '). ' + (c.lookFor || '')); });
+    lines.push('');
+  });
+  if ((RUBRIC.extraCredit || []).length) {
+    lines.push('Extra credit:');
+    RUBRIC.extraCredit.forEach(function (c) { lines.push('- ' + c.id + ': ' + c.label + ' (0-' + c.points + '). ' + (c.lookFor || '')); });
+    lines.push('');
+  }
+  lines.push('Evidence labels: ' + EVIDENCE_LABELS.join(' | ') + '.');
+  if (RUBRIC.scoringNotes) lines.push(RUBRIC.scoringNotes);
+  lines.push('Give each criterion whole-number points within its range. Totals are calculated for you.');
+  return lines.join('\n');
+}
+
+function criterionSchema_(max) {
+  return {
+    type: 'object',
+    properties: {
+      points: { type: 'integer', description: '0 to ' + max },
+      evidence: { type: 'string', enum: EVIDENCE_LABELS },
+      note: { type: 'string' }
+    },
+    required: ['points', 'evidence', 'note'],
+    additionalProperties: false
+  };
+}
+
+function scoreSchema_() {
+  var crit = {}, critIds = [], ec = {}, ecIds = [];
+  allCriteria_().forEach(function (x) { crit[x.c.id] = criterionSchema_(x.c.points); critIds.push(x.c.id); });
+  (RUBRIC.extraCredit || []).forEach(function (c) { ec[c.id] = criterionSchema_(c.points); ecIds.push(c.id); });
+  var schema = {
+    type: 'object',
+    properties: {
+      criteria: { type: 'object', properties: crit, required: critIds, additionalProperties: false },
+      assessmentSummary: { type: 'string' },
+      whatWentWell: { type: 'array', items: { type: 'string' } },
+      requiredImprovements: { type: 'array', items: { type: 'string' } },
+      finalRecommendation: { type: 'string' },
+      screenshotSummaryForSubmission: { type: 'string' }
+    },
+    required: ['criteria', 'assessmentSummary', 'whatWentWell', 'requiredImprovements',
+      'finalRecommendation', 'screenshotSummaryForSubmission'],
+    additionalProperties: false
+  };
+  if (ecIds.length) { // an empty object schema is not allowed, so only add extra credit when there is some
+    schema.properties.extraCredit = { type: 'object', properties: ec, required: ecIds, additionalProperties: false };
+    schema.required.push('extraCredit');
+  }
+  return schema;
+}
 
 var FRAME_SCHEMA = {
   type: 'object',
@@ -89,43 +187,57 @@ var FRAME_SCHEMA = {
   additionalProperties: false
 };
 
-var SCORE_SCHEMA = (function () {
-  var checklistProps = {};
-  CHECKLIST_KEYS.forEach(function (k) { checklistProps[k] = { type: 'string', enum: EVIDENCE_LABELS }; });
+function clamp_(n, max) {
+  n = Math.round(Number(n) || 0);
+  return Math.max(0, Math.min(max, n));
+}
+
+// Turn the model's per-criterion answers into totals, a result band and a display-ready report.
+function buildScore_(raw) {
+  var sections = RUBRIC.sections.map(function (s) {
+    var items = s.criteria.map(function (c) {
+      var r = (raw.criteria || {})[c.id] || {};
+      return { id: c.id, label: c.label, points: clamp_(r.points, c.points), max: c.points, evidence: r.evidence || 'Unable to assess', note: r.note || '' };
+    });
+    return {
+      name: s.name,
+      earned: items.reduce(function (a, i) { return a + i.points; }, 0),
+      max: items.reduce(function (a, i) { return a + i.max; }, 0),
+      items: items
+    };
+  });
+  var ecItems = (RUBRIC.extraCredit || []).map(function (c) {
+    var r = (raw.extraCredit || {})[c.id] || {};
+    return { id: c.id, label: c.label, points: clamp_(r.points, c.points), max: c.points, evidence: r.evidence || 'Unable to assess', note: r.note || '' };
+  });
+  var required = sections.reduce(function (a, s) { return a + s.earned; }, 0);
+  var reqMax = requiredMax_();
+  var extra = ecItems.reduce(function (a, i) { return a + i.points; }, 0);
+  var pct = reqMax ? (required / reqMax) * 100 : 0;
+  var bands = RUBRIC.resultBands.slice().sort(function (a, b) { return b.minPercent - a.minPercent; });
+  var result = (bands.filter(function (b) { return pct >= b.minPercent; })[0] || bands[bands.length - 1]).label;
   return {
-    type: 'object',
-    properties: {
-      requiredScore: { type: 'integer' },
-      extraCredit: { type: 'integer' },
-      finalScore: { type: 'integer' },
-      result: { type: 'string', enum: ['Strong Pass', 'Pass', 'Needs Practice', 'Redo Required'] },
-      assessmentSummary: { type: 'string' },
-      scoreBreakdown: intFields_([
-        'openingAndSmbContext', 'contactCenterCallTalkTrack', 'aiTranscriptsTalkTrack',
-        'aiLiveCoachCardsTalkTrack', 'analyticsTalkTrack', 'liveMonitoringTalkTrack',
-        'whisperBargeTakeoverTalkTrack', 'visualEvidence', 'submissionCompleteness'
-      ]),
-      visualEvidenceBreakdown: intFields_(CHECKLIST_KEYS),
-      requiredDemoChecklist: { type: 'object', properties: checklistProps, required: CHECKLIST_KEYS, additionalProperties: false },
-      extraCreditBreakdown: intFields_(['liveCsatOrSentiment', 'aiScorecards', 'aiPlaybooks', 'customMoments', 'personalizedTalkTrack']),
-      whatWentWell: { type: 'array', items: { type: 'string' } },
-      requiredImprovements: { type: 'array', items: { type: 'string' } },
-      finalRecommendation: { type: 'string' },
-      screenshotSummaryForSubmission: { type: 'string' }
-    },
-    required: [
-      'requiredScore', 'extraCredit', 'finalScore', 'result', 'assessmentSummary', 'scoreBreakdown',
-      'visualEvidenceBreakdown', 'requiredDemoChecklist', 'extraCreditBreakdown', 'whatWentWell',
-      'requiredImprovements', 'finalRecommendation', 'screenshotSummaryForSubmission'
-    ],
-    additionalProperties: false
+    result: result,
+    requiredScore: required,
+    requiredMax: reqMax,
+    extraCredit: extra,
+    extraMax: extraMax_(),
+    finalScore: required + extra,
+    finalMax: reqMax + extraMax_(),
+    sections: sections,
+    extraCreditItems: ecItems,
+    assessmentSummary: raw.assessmentSummary,
+    whatWentWell: raw.whatWentWell || [],
+    requiredImprovements: raw.requiredImprovements || [],
+    finalRecommendation: raw.finalRecommendation,
+    screenshotSummaryForSubmission: raw.screenshotSummaryForSubmission
   };
-})();
+}
 
 // ---------- Web app entry points ----------
 
 function doGet() {
-  return json_({ ok: true, service: 'capstone-scorer' });
+  return json_({ ok: true, service: 'capstone-scorer', rubric: RUBRIC.title });
 }
 
 function doPost(e) {
@@ -139,7 +251,7 @@ function doPost(e) {
     if (req.action === 'transcribe') return json_({ ok: true, text: transcribe_(req.audio) });
     if (req.action === 'analyzeFrames') return json_({ ok: true, result: analyzeFrames_(req.frames || []) });
     if (req.action === 'score') {
-      var score = scoreSubmission_(req);
+      var score = buildScore_(scoreSubmission_(req));
       appendRow_(req, score, '');
       return json_({ ok: true, score: score });
     }
@@ -155,19 +267,23 @@ function doPost(e) {
 
 // ---------- OpenAI calls ----------
 
+function apiKey_() {
+  var key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
+  if (!key) throw new Error('OPENAI_API_KEY is not set in Script properties.');
+  return key;
+}
+
 function transcribe_(audioBase64) {
   if (!audioBase64) throw new Error('No audio received.');
   var props = PropertiesService.getScriptProperties();
-  var key = props.getProperty('OPENAI_API_KEY');
-  if (!key) throw new Error('OPENAI_API_KEY is not set in Script properties.');
   var blob = Utilities.newBlob(Utilities.base64Decode(audioBase64), 'audio/wav', 'chunk.wav');
   var resp = UrlFetchApp.fetch('https://api.openai.com/v1/audio/transcriptions', {
     method: 'post',
-    headers: { Authorization: 'Bearer ' + key },
+    headers: { Authorization: 'Bearer ' + apiKey_() },
     payload: {
       file: blob,
       model: props.getProperty('OPENAI_TRANSCRIBE_MODEL') || DEFAULT_TRANSCRIBE_MODEL,
-      prompt: TRANSCRIBE_PROMPT,
+      prompt: 'This is a ' + RUBRIC.title + '. The speaker may mention: ' + (RUBRIC.vocabulary || '') + '.',
       response_format: 'json'
     },
     muteHttpExceptions: true
@@ -180,12 +296,19 @@ function transcribe_(audioBase64) {
 
 function analyzeFrames_(frames) {
   if (!frames.length) return { evidence: [] };
+  var labels = allCriteria_().filter(function (x) { return x.c && x.c.label; }).map(function (x) { return x.c.label; })
+    .concat((RUBRIC.extraCredit || []).map(function (c) { return c.label; }));
   var content = [];
   frames.forEach(function (f) {
     content.push({ type: 'text', text: 'Frame ' + f.label });
     content.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + f.data, detail: 'high' } });
   });
-  content.push({ type: 'text', text: FRAME_PROMPT });
+  content.push({
+    type: 'text',
+    text: 'These are screenshots sampled from a ' + RUBRIC.title + ' recording. For each frame, list any visible evidence ' +
+      'related to these rubric items: ' + labels.join('; ') + '. Only report what is actually visible on screen. ' +
+      'Use the frame labels given above each image.'
+  });
   return callModel_([{ role: 'user', content: content }], FRAME_SCHEMA, 'frame_evidence');
 }
 
@@ -198,17 +321,15 @@ function scoreSubmission_(req) {
     frameAnalysis: req.frameAnalysis || {}
   };
   return callModel_([
-    { role: 'system', content: SCORING_SYSTEM_PROMPT },
+    { role: 'system', content: 'You score recorded product demos for a training program.\n\n' + rubricText_() },
     { role: 'user', content: JSON.stringify(payload) }
-  ], SCORE_SCHEMA, 'capstone_score');
+  ], scoreSchema_(), 'capstone_score');
 }
 
 function callModel_(messages, schema, schemaName) {
-  var props = PropertiesService.getScriptProperties();
-  var key = props.getProperty('OPENAI_API_KEY');
-  if (!key) throw new Error('OPENAI_API_KEY is not set in Script properties.');
+  var key = apiKey_();
   var body = {
-    model: props.getProperty('OPENAI_MODEL') || DEFAULT_MODEL,
+    model: PropertiesService.getScriptProperties().getProperty('OPENAI_MODEL') || DEFAULT_MODEL,
     messages: messages,
     max_completion_tokens: 16000,
     reasoning_effort: 'low', // keeps each call well inside Apps Script's ~60s fetch limit
@@ -244,26 +365,25 @@ function post_(key, body) {
 
 function appendRow_(req, score, error) {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
-  if (sheet.getLastRow() === 0) {
-    sheet.appendRow(HEADERS);
+  var headers = headers_();
+  var current = sheet.getLastRow() > 0 ? sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0] : [];
+  if (current.join('\u0001') !== headers.join('\u0001')) {
+    if (sheet.getLastColumn() > headers.length) sheet.getRange(1, headers.length + 1, 1, sheet.getLastColumn() - headers.length).clearContent();
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
     sheet.setFrozenRows(1);
   }
-  var s = score || {};
-  var b = s.scoreBreakdown || {}, v = s.visualEvidenceBreakdown || {};
-  var c = s.requiredDemoChecklist || {}, x = s.extraCreditBreakdown || {};
+  var row = [new Date().toISOString(), req.submittedAt || '', req.submissionId || '', req.learnerName || '', req.learnerEmail || '',
+    req.partnerTeam || '', req.recordingLink || '', req.videoFilename || '', error ? 'failed' : 'complete', error];
+  var s = score;
   var list = function (a) { return (a || []).map(function (t, i) { return (i + 1) + '. ' + t; }).join('\n'); };
-  sheet.appendRow([
-    new Date().toISOString(), req.submittedAt || '', req.submissionId || '', req.learnerName || '', req.learnerEmail || '',
-    req.partnerTeam || '', req.recordingLink || '', req.videoFilename || '', error ? 'failed' : 'complete', error,
-    s.result, s.requiredScore, s.extraCredit, s.finalScore,
-    b.openingAndSmbContext, b.contactCenterCallTalkTrack, b.aiTranscriptsTalkTrack,
-    b.aiLiveCoachCardsTalkTrack, b.analyticsTalkTrack, b.liveMonitoringTalkTrack,
-    b.whisperBargeTakeoverTalkTrack, b.visualEvidence, b.submissionCompleteness,
-    v.contactCenterCall, v.aiTranscripts, v.aiLiveCoachCards, v.analyticsOverview, v.liveMonitoringListen, v.whisperBargeTakeover,
-    c.contactCenterCall, c.aiTranscripts, c.aiLiveCoachCards, c.analyticsOverview, c.liveMonitoringListen, c.whisperBargeTakeover,
-    x.liveCsatOrSentiment, x.aiScorecards, x.aiPlaybooks, x.customMoments, x.personalizedTalkTrack,
-    s.assessmentSummary, list(s.whatWentWell), list(s.requiredImprovements), s.finalRecommendation
-  ]);
+  if (s) {
+    row.push(s.result, s.requiredScore, s.extraCredit, s.finalScore);
+    s.sections.forEach(function (sec) { row.push(sec.earned); sec.items.forEach(function (i) { row.push(i.points); }); });
+    s.extraCreditItems.forEach(function (i) { row.push(i.points); });
+    s.sections.forEach(function (sec) { sec.items.forEach(function (i) { row.push(i.evidence); }); });
+    row.push(s.assessmentSummary, list(s.whatWentWell), list(s.requiredImprovements), s.finalRecommendation);
+  }
+  sheet.appendRow(row);
 }
 
 function json_(obj) {
@@ -280,4 +400,5 @@ function authorize() {
     muteHttpExceptions: true
   });
   Logger.log('OpenAI responded with status ' + resp.getResponseCode() + (resp.getResponseCode() === 200 ? ' (key works)' : ': ' + resp.getContentText().slice(0, 200)));
+  Logger.log('Rubric: ' + RUBRIC.title + ' – required ' + requiredMax_() + ' pts, extra credit ' + extraMax_() + ' pts.');
 }
