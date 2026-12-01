@@ -13,24 +13,13 @@ const STEPS = [
   ['score', 'Scoring against the rubric'],
 ];
 
-function ScoreRows({ items }) {
-  return (
-    <ul className="plain-list">
-      {items.map(i => (
-        <li key={i.id || i.label}>
-          <span>{i.label}{i.evidence && <em className="evidence"> · {i.evidence}</em>}</span>
-          <strong>{i.points}/{i.max}</strong>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function ResultCard({ submission }) {
   const score = submission?.score;
   if (!score) return null;
-  const sections = score.sections || [];
-  const extra = score.extraCreditItems || [];
+  const checklist = score.requiredDemoChecklist || {};
+  const breakdown = score.scoreBreakdown || {};
+  const visual = score.visualEvidenceBreakdown || {};
+  const extra = score.extraCreditBreakdown || {};
 
   return (
     <section className="card result-card">
@@ -40,30 +29,42 @@ function ResultCard({ submission }) {
           <h2>{score.result}</h2>
         </div>
         <div className="score-pill">
-          <strong>{score.requiredScore ?? '-'}</strong><span>/{score.requiredMax ?? 100}</span>
+          <strong>{score.requiredScore ?? '-'}</strong><span>/100</span>
         </div>
       </div>
 
-      {score.assessmentSummary && <p className="summary">{score.assessmentSummary}</p>}
+      <p className="summary">{score.assessmentSummary}</p>
       <div className="score-grid">
-        <div><span>Extra Credit</span><strong>+{score.extraCredit ?? 0}/{score.extraMax ?? 15}</strong></div>
-        <div><span>Final Score</span><strong>{score.finalScore ?? '-'}/{score.finalMax ?? 115}</strong></div>
+        <div><span>Extra Credit</span><strong>+{score.extraCredit ?? 0}/15</strong></div>
+        <div><span>Final Score</span><strong>{score.finalScore ?? '-'}/115</strong></div>
+      </div>
+
+      <h3>Required Demo Checklist</h3>
+      <div className="checklist">
+        {Object.entries(checklist).map(([key, value]) => (
+          <div key={key} className="check-row"><span>{prettify(key)}</span><strong>{value}</strong></div>
+        ))}
       </div>
 
       <div className="columns">
-        {sections.map(sec => (
-          <div key={sec.name}>
-            <h3>{sec.name} <small>{sec.earned}/{sec.max}</small></h3>
-            <ScoreRows items={sec.items} />
-          </div>
-        ))}
-        {extra.length > 0 && (
-          <div>
-            <h3>Extra Credit</h3>
-            <ScoreRows items={extra} />
-          </div>
-        )}
+        <div>
+          <h3>Talk Track Breakdown</h3>
+          <ul className="plain-list">
+            {Object.entries(breakdown).map(([key, value]) => <li key={key}><span>{prettify(key)}</span><strong>{value}</strong></li>)}
+          </ul>
+        </div>
+        <div>
+          <h3>Visual Evidence</h3>
+          <ul className="plain-list">
+            {Object.entries(visual).map(([key, value]) => <li key={key}><span>{prettify(key)}</span><strong>{value}</strong></li>)}
+          </ul>
+        </div>
       </div>
+
+      <h3>Extra Credit</h3>
+      <ul className="plain-list compact">
+        {Object.entries(extra).map(([key, value]) => <li key={key}><span>{prettify(key)}</span><strong>{value}</strong></li>)}
+      </ul>
 
       <div className="columns">
         <div>
@@ -76,15 +77,14 @@ function ResultCard({ submission }) {
         </div>
       </div>
 
-      {score.finalRecommendation && (<><h3>Recommendation</h3><p>{score.finalRecommendation}</p></>)}
-      {score.screenshotSummaryForSubmission && (
-        <>
-          <h3>Screenshot Summary for Submission</h3>
-          <pre className="summary-box">{score.screenshotSummaryForSubmission}</pre>
-        </>
-      )}
+      <h3>Screenshot Summary for Submission</h3>
+      <pre className="summary-box">{score.screenshotSummaryForSubmission}</pre>
     </section>
   );
+}
+
+function prettify(key) {
+  return key.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase());
 }
 
 function App() {
@@ -184,7 +184,7 @@ function App() {
         <h1>Capstone Video Scorer</h1>
         <p>
           Upload your recorded demo. Your browser captures screenshots and the audio,
-          then AI transcribes your talk track and scores it against the capstone rubric. The video itself is never uploaded or stored.
+          then AI transcribes your talk track and scores it against the Dialpad SMB capstone rubric. The video itself is never uploaded or stored.
         </p>
       </section>
 

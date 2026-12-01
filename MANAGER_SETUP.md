@@ -2,7 +2,7 @@
 
 This gives you your own copy of the scorer: your own website, your own OpenAI API key, and your own Google Sheet of results. It takes about 20 minutes and needs no coding.
 
-> **Prefer a guided setup?** Install the Claude skill [`capstone-scorer-setup.skill`](skills/capstone-scorer-setup.skill): click it, then **Download raw file**, and open it in Claude to save it. Then tell Claude "set up my own capstone scorer". It walks you through every step below, one at a time, and helps you customize the scoring rubric.
+> **Prefer a guided setup?** Install the Claude skill [`capstone-scorer-setup.skill`](skills/capstone-scorer-setup.skill): click it, then **Download raw file**, and open it in Claude to save it. Then tell Claude "set up my own capstone scorer". It walks you through every step below, one at a time, and can help you tailor the scoring rubric.
 
 **You need:**
 
@@ -102,7 +102,7 @@ Send learners:
 |---|---|
 | Access code | Edit `ACCESS_CODE` in the script's Project Settings. Takes effect right away. |
 | OpenAI API key | Edit `OPENAI_API_KEY` the same way. |
-| Scoring rubric | Edit the `RUBRIC` block at the top of the script (or ask the Claude skill to do it), paste, then deploy a **New version**. The website and sheet adapt automatically. |
+| Scoring rubric | Ask the Claude skill to help: it edits your script safely. Then paste it and deploy a **New version**. |
 | AI model | Add a property `OPENAI_MODEL` (default `gpt-5.6-terra`) or `OPENAI_TRANSCRIBE_MODEL` (default `gpt-4o-transcribe`). |
 | The script's code | After editing, use **Deploy → Manage deployments → pencil icon → Version: New version → Deploy**. This keeps the same link. Don't create a new deployment, which makes a new link. |
 
