@@ -239,3 +239,15 @@ function appendRow_(req, score, error) {
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
+
+// Run this once from the Apps Script editor (select "authorize" > Run) to grant the script
+// permission to contact OpenAI and edit the sheet. It also checks that the API key works.
+function authorize() {
+  SpreadsheetApp.getActiveSpreadsheet().getName();
+  var key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
+  var resp = UrlFetchApp.fetch('https://api.openai.com/v1/models', {
+    headers: { Authorization: 'Bearer ' + key },
+    muteHttpExceptions: true
+  });
+  Logger.log('OpenAI responded with status ' + resp.getResponseCode() + (resp.getResponseCode() === 200 ? ' (key works)' : ': ' + resp.getContentText().slice(0, 200)));
+}
