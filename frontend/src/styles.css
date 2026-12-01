@@ -42,3 +42,12 @@ ol { padding-left: 22px; }
 li { margin-bottom: 8px; line-height: 1.45; }
 .summary-box { white-space: pre-wrap; background: #0b1220; color: #f8fafc; border-radius: 16px; padding: 18px; overflow-x: auto; }
 @media (max-width: 780px) { .grid, .columns, .score-grid { grid-template-columns: 1fr; } .status-card, .result-header { flex-direction: column; align-items: flex-start; } }
+
+.steps { list-style: none; padding: 0; margin: 0; }
+.step { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0 10px 30px; border-bottom: 1px solid #eef1f6; position: relative; color: #98a2b3; }
+.step::before { content: ''; position: absolute; left: 4px; top: 50%; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%; border: 2px solid #d0d5dd; }
+.step.done { color: #344054; }
+.step.done::before { background: #12b76a; border-color: #12b76a; }
+.step.active { color: #172033; font-weight: 700; }
+.step.active::before { border-color: #172033; border-top-color: transparent; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

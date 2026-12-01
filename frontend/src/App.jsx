@@ -1,22 +1,30 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import { callScript } from './api.js';
+import { extractAudio, extractFrames } from './media.js';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '';
-const POLL_STATUSES = new Set(['queued', 'processing_audio', 'transcribing', 'extracting_frames', 'analyzing_frames', 'scoring']);
+const STEPS = [
+  ['check', 'Checking access code'],
+  ['frames', 'Capturing screenshots from the video'],
+  ['audio', 'Extracting audio'],
+  ['model', 'Loading speech-to-text model (first time only)'],
+  ['transcribe', 'Transcribing the talk track'],
+  ['analyze', 'Reviewing screenshots with Claude'],
+  ['score', 'Scoring against the rubric'],
+];
 
-function statusLabel(status) {
-  const labels = {
-    queued: 'Queued',
-    processing_audio: 'Processing audio',
-    transcribing: 'Transcribing demo',
-    extracting_frames: 'Extracting video frames',
-    analyzing_frames: 'Analyzing screen evidence',
-    scoring: 'Scoring capstone',
-    complete: 'Complete',
-    failed: 'Failed',
-  };
-  return labels[status] || status || 'Not submitted';
+function transcribe(audio, onUpdate) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./whisper.worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'done') { worker.terminate(); resolve(data.text); }
+      else if (data.type === 'error') { worker.terminate(); reject(new Error(`Transcription failed: ${data.message}`)); }
+      else onUpdate(data);
+    };
+    worker.onerror = (e) => { worker.terminate(); reject(new Error(`Transcription failed: ${e.message}`)); };
+    worker.postMessage({ audio }, [audio.buffer]);
+  });
 }
 
 function ResultCard({ submission }) {
@@ -96,32 +104,24 @@ function prettify(key) {
 function App() {
   const [form, setForm] = useState({ learner_name: '', learner_email: '', partner_team: '', recording_link: '', access_code: '' });
   const [video, setVideo] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [submissionId, setSubmissionId] = useState(localStorage.getItem('lastSubmissionId') || '');
-  const [submission, setSubmission] = useState(null);
+  const [running, setRunning] = useState(false);
+  const [step, setStep] = useState('');
+  const [detail, setDetail] = useState('');
   const [error, setError] = useState('');
+  const [submission, setSubmission] = useState(null);
+  const downloads = useRef({});
 
-  const canSubmit = useMemo(() => form.learner_name && form.learner_email && video && !submitting, [form, video, submitting]);
+  const canSubmit = useMemo(
+    () => form.learner_name && form.learner_email && form.access_code && video && !running,
+    [form, video, running],
+  );
 
   useEffect(() => {
-    if (!submissionId) return;
-    let cancelled = false;
-    async function poll() {
-      try {
-        const res = await fetch(`${API_BASE}/api/submissions/${submissionId}`);
-        if (!res.ok) throw new Error(`Status ${res.status}`);
-        const data = await res.json();
-        if (!cancelled) setSubmission(data);
-        if (!cancelled && POLL_STATUSES.has(data.status)) {
-          setTimeout(poll, 5000);
-        }
-      } catch (err) {
-        if (!cancelled) setError(`Could not fetch submission: ${err.message}`);
-      }
-    }
-    poll();
-    return () => { cancelled = true; };
-  }, [submissionId]);
+    if (!running) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [running]);
 
   function updateField(e) {
     setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
@@ -130,23 +130,69 @@ function App() {
   async function submit(e) {
     e.preventDefault();
     setError('');
-    setSubmitting(true);
+    setSubmission(null);
+    setRunning(true);
+    downloads.current = {};
+    const base = {
+      accessCode: form.access_code.trim(),
+      submissionId: crypto.randomUUID(),
+      submittedAt: new Date().toISOString(),
+      learnerName: form.learner_name.trim(),
+      learnerEmail: form.learner_email.trim(),
+      partnerTeam: form.partner_team.trim(),
+      recordingLink: form.recording_link.trim(),
+      videoFilename: video.name,
+    };
+    let codeOk = false;
     try {
-      const body = new FormData();
-      Object.entries(form).forEach(([key, value]) => body.append(key, value));
-      body.append('video', video);
-      const res = await fetch(`${API_BASE}/api/submissions`, { method: 'POST', body });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Submission failed');
-      localStorage.setItem('lastSubmissionId', data.submissionId);
-      setSubmissionId(data.submissionId);
-      setSubmission(data);
+      setStep('check'); setDetail('');
+      await callScript('checkCode', { accessCode: base.accessCode });
+      codeOk = true;
+
+      setStep('frames');
+      const { frames } = await extractFrames(video, (f) => setDetail(`${Math.round(f * 100)}%`));
+
+      setStep('audio'); setDetail('');
+      const audio = await extractAudio(video);
+
+      setStep('model');
+      const transcript = await transcribe(audio, (msg) => {
+        if (msg.type === 'download') {
+          downloads.current[msg.file] = msg;
+          const all = Object.values(downloads.current);
+          const loaded = all.reduce((a, d) => a + d.loaded, 0), total = all.reduce((a, d) => a + d.total, 0);
+          setDetail(`${Math.round(loaded / 1e6)} / ${Math.round(total / 1e6)} MB`);
+        } else if (msg.type === 'ready') {
+          setStep('transcribe'); setDetail('');
+        } else if (msg.type === 'progress') {
+          setStep('transcribe'); setDetail(`${Math.round((msg.done / msg.total) * 100)}%`);
+        }
+      });
+
+      setStep('analyze'); setDetail('');
+      const batches = [];
+      for (let i = 0; i < frames.length; i += 4) batches.push(frames.slice(i, i + 4));
+      const results = await Promise.all(batches.map(b => callScript('analyzeFrames', { accessCode: base.accessCode, frames: b })));
+      const frameAnalysis = {
+        framesAnalyzed: frames.length,
+        evidence: results.flatMap(r => r.result?.evidence || []),
+      };
+
+      setStep('score');
+      const { score } = await callScript('score', { ...base, transcript, frameAnalysis });
+      setSubmission({ score });
+      setStep('done');
     } catch (err) {
-      setError(err.message);
+      setError(err.message || String(err));
+      setStep('');
+      if (codeOk) callScript('logFailure', { ...base, error: err.message || String(err) }).catch(() => {});
     } finally {
-      setSubmitting(false);
+      setRunning(false);
+      setDetail('');
     }
   }
+
+  const activeIndex = STEPS.findIndex(([key]) => key === step);
 
   return (
     <main>
@@ -154,8 +200,8 @@ function App() {
         <p className="eyebrow">Dialpad SMB Enablement</p>
         <h1>Capstone Video Scorer</h1>
         <p>
-          Upload a recorded demo. The app extracts audio, transcribes the talk track, samples screen frames,
-          and scores the submission against the Dialpad SMB capstone rubric.
+          Upload your recorded demo. Your browser captures screenshots and transcribes the talk track,
+          then Claude scores it against the Dialpad SMB capstone rubric. Your video is never uploaded or stored.
         </p>
       </section>
 
@@ -167,31 +213,34 @@ function App() {
             <label>Learner email<input type="email" name="learner_email" value={form.learner_email} onChange={updateField} required /></label>
             <label>Partner / team<input name="partner_team" value={form.partner_team} onChange={updateField} /></label>
             <label>Recording link, optional<input name="recording_link" value={form.recording_link} onChange={updateField} placeholder="For audit/reference only" /></label>
-            <label>Access code<input name="access_code" value={form.access_code} onChange={updateField} placeholder="If your facilitator gave you one" /></label>
+            <label>Access code<input name="access_code" value={form.access_code} onChange={updateField} placeholder="From your facilitator" required /></label>
           </div>
           <label className="file-label">
             Demo video file
-            <input type="file" accept="video/*,audio/*,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.m4a,.wav" onChange={e => setVideo(e.target.files?.[0] || null)} required />
+            <input type="file" accept="video/*,.mp4,.mov,.m4v,.webm" onChange={e => setVideo(e.target.files?.[0] || null)} required />
           </label>
           <p className="note">
-            Large video files are accepted by this app, then converted server-side into compressed audio chunks and sampled frames.
+            Use Chrome or Edge on a laptop or desktop. Scoring takes about 5–15 minutes for a 10-minute demo; keep this tab open until it finishes.
           </p>
-          <button disabled={!canSubmit}>{submitting ? 'Submitting...' : 'Upload and score'}</button>
+          <button disabled={!canSubmit}>{running ? 'Scoring...' : 'Score my demo'}</button>
         </form>
         {error && <p className="error">{error}</p>}
       </section>
 
-      {submissionId && (
-        <section className="card status-card">
-          <div>
-            <p className="eyebrow">Submission ID</p>
-            <code>{submissionId}</code>
-          </div>
-          <div>
-            <p className="eyebrow">Status</p>
-            <strong>{statusLabel(submission?.status)}</strong>
-          </div>
-          {submission?.error && <p className="error">{submission.error}</p>}
+      {(running || step === 'done') && (
+        <section className="card">
+          <h2>{step === 'done' ? 'Done' : 'Working on it'}</h2>
+          <ol className="steps">
+            {STEPS.map(([key, label], i) => {
+              const state = step === 'done' || i < activeIndex ? 'done' : i === activeIndex ? 'active' : 'todo';
+              return (
+                <li key={key} className={`step ${state}`}>
+                  <span>{label}</span>
+                  {state === 'active' && detail && <strong>{detail}</strong>}
+                </li>
+              );
+            })}
+          </ol>
         </section>
       )}
 

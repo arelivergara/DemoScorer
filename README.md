@@ -1,76 +1,46 @@
----
-title: Capstone Video Scorer
-sdk: docker
-app_port: 8000
-pinned: false
----
-
 # Dialpad SMB Capstone Video Scorer
 
-Learners upload a recorded demo; the app scores it against the Dialpad SMB capstone rubric.
+A website (hosted free on GitHub Pages) where learners upload a recorded demo and get it scored against the Dialpad SMB capstone rubric. Every result is logged to a Google Sheet.
 
-Pipeline (all server-side):
+## How it works
 
-1. FFmpeg extracts audio chunks and samples a screen frame every 30s.
-2. The audio is transcribed on the server with open-source Whisper (`faster-whisper`, no external API).
-3. Claude (`claude-opus-5-5`) reviews the frames for visual evidence of each demo moment.
-4. Claude scores transcript + frame evidence against the rubric and returns a report.
+1. **In the learner's browser:** screenshots are taken from the video (up to 16) and the audio is transcribed with Whisper running locally in the browser. The video never leaves their computer.
+2. **Google Apps Script** (attached to the score sheet) receives the screenshots and transcript, calls Claude (`claude-opus-5-5`) with the Anthropic API key it keeps secret, and appends the result to the sheet.
+3. The score report is shown to the learner to screenshot.
 
-## Architecture
+```
+frontend/                 the website (React + Vite), built and published by GitHub Actions
+google-sheet/Code.gs      the Apps Script: access code check, Claude calls, sheet logging
+.github/workflows/pages.yml  builds and deploys the site on every push to main
+```
 
-One Docker image (`Dockerfile`): the React UI (`frontend/`) is built and served by the FastAPI app (`backend/main.py`). Scores go to a Google Sheet; nothing is kept long-term on the server.
+## Setup
 
-## Score tracking (Google Sheet)
+### 1. Google Sheet + Apps Script
 
-Videos, audio and frames are deleted as soon as a submission is scored (or fails). Each result is appended as a row to a Google Sheet:
+1. Open the score sheet > **Extensions > Apps Script**. Replace the editor contents with `google-sheet/Code.gs` and save.
+2. **Project Settings > Script properties**, add:
+   - `ANTHROPIC_API_KEY` – your Anthropic API key
+   - `ACCESS_CODE` – the code learners must type on the site
+   - `CLAUDE_MODEL` – optional, defaults to `claude-opus-5-5`
+3. **Deploy > New deployment > Web app**. Execute as: **Me**. Who has access: **Anyone**. Authorize, then copy the **Web app URL** (ends in `/exec`).
 
-1. Open the tracking sheet > Extensions > Apps Script, paste `google-sheet/Code.gs`, save.
-2. Project Settings > Script properties: add `SHEET_SECRET` with a long random value.
-3. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Copy the web app URL.
-4. On the server set `SHEET_WEBHOOK_URL` to that URL and `SHEET_WEBHOOK_SECRET` to the same secret.
+After editing the script later, use **Deploy > Manage deployments > Edit > New version** so the same URL picks up the change.
 
-## Deploy to Hugging Face Spaces (free)
+### 2. GitHub Pages
 
-1. Create a Space: SDK = Docker, hardware = CPU basic (free).
-2. Upload this folder's files (not `data/`, `.env`, or `node_modules/`).
-3. Space Settings > Variables and secrets: add secrets `ANTHROPIC_API_KEY`, `SHEET_WEBHOOK_URL`, `SHEET_WEBHOOK_SECRET`, and `ACCESS_CODE`.
-4. The Space builds and serves the app at its `*.hf.space` URL.
+1. Create a GitHub repository and push this folder to it (`data/` and `.env` are git-ignored).
+2. Repo **Settings > Secrets and variables > Actions > Variables**: add `SCRIPT_URL` = the Web app URL.
+3. Repo **Settings > Pages > Source: GitHub Actions**.
+4. Push to `main` (or run the workflow from the Actions tab). The site appears at `https://<owner>.github.io/<repo>/`.
 
-## Run locally (optional)
+### Local development
 
 ```bash
-cp .env.example .env   # set ANTHROPIC_API_KEY
-docker compose up --build
+cd frontend
+npm install
+VITE_SCRIPT_URL=https://script.google.com/macros/s/.../exec npm run dev
 ```
-
-Then open http://localhost:8000.
-
-## Environment variables
-
-```text
-ANTHROPIC_API_KEY=required
-ACCESS_CODE=optional; when set, uploads require it
-ADMIN_TOKEN=optional; required (X-Admin-Token header) to list all submissions
-VISION_MODEL / SCORING_MODEL=default claude-opus-5-5
-WHISPER_MODEL=default base.en (small.en is more accurate, slower)
-FRAME_EVERY_SECONDS=default 30
-MAX_FRAMES_TO_ANALYZE=default 16
-AUDIO_SEGMENT_SECONDS=default 900
-SHEET_WEBHOOK_URL / SHEET_WEBHOOK_SECRET=Google Sheet tracking (see above)
-APP_DATA_DIR=temporary working folder, default /tmp/capstone in Docker
-```
-
-## Submission workflow
-
-Learner uploads:
-
-- Name
-- Email
-- Partner/team
-- Optional recording link for reference
-- Actual video/audio file
-
-The backend returns a submission ID and starts processing. The frontend polls until the result is complete.
 
 ## Scoring model
 
@@ -114,24 +84,17 @@ This app is much stronger than a Custom GPT for video ingestion, but automated s
 
 For best results:
 
+- Use Chrome or Edge on a laptop/desktop; keep the tab open until scoring finishes.
+- The first run downloads the speech model (~80 MB); later runs reuse it.
+
 - Ask learners to record at 1080p.
 - Ask them to zoom browser/UI to 110-125%.
 - Ask them to clearly say each demo moment out loud.
 - Keep demos near 10 minutes.
 - Avoid tiny split-screen recordings.
 
-## Production hardening checklist
+## Notes
 
-Before using this with hundreds of external learners, add:
-
-- Authentication / SSO
-- Signed uploads to cloud storage, such as S3 or GCS
-- Queue worker, such as Celery, RQ, Cloud Tasks, or BullMQ
-- Admin dashboard
-- CSV export
-- Retention policy / deletion workflow
-- PII notice and consent language
-- Rate limits and file size limits
-- Malware scanning for uploads
-- Better logging and observability
-
+- Anyone with the site link can open it; only people with the access code can score. The access code is checked by the Apps Script, not the page.
+- Each Apps Script call to Claude must finish within about 60 seconds, so scoring uses `effort: low`. If scores time out, reduce screenshots or switch `CLAUDE_MODEL`.
+- Apps Script quotas (per Google account) limit daily executions and URL fetches; check them if many learners submit at once.

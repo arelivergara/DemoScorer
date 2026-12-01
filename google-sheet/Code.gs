@@ -1,6 +1,18 @@
-// Paste into the tracking sheet: Extensions > Apps Script. Then Deploy > New deployment > Web app,
-// Execute as: Me, Who has access: Anyone. Put the web app URL in SHEET_WEBHOOK_URL on the server.
-// Set the same secret here (Project Settings > Script properties > SHEET_SECRET) and in SHEET_WEBHOOK_SECRET.
+/**
+ * Capstone Video Scorer – server side (Google Apps Script, bound to the score sheet).
+ *
+ * The GitHub Pages site sends screenshots + a transcript here. This script keeps the Anthropic
+ * API key secret, asks Claude to review and score the demo, appends a row to the sheet, and
+ * returns the score to the browser.
+ *
+ * Setup: Project Settings > Script properties:
+ *   ANTHROPIC_API_KEY  (required)
+ *   ACCESS_CODE        (required – learners type this on the site)
+ *   CLAUDE_MODEL       (optional, default claude-opus-5-5)
+ * Then Deploy > New deployment > Web app, Execute as: Me, Who has access: Anyone.
+ */
+
+var DEFAULT_MODEL = 'claude-opus-5-5';
 
 var HEADERS = [
   'Scored at', 'Submitted at', 'Submission ID', 'Learner name', 'Learner email', 'Partner / team',
@@ -17,24 +29,195 @@ var HEADERS = [
   'EC: Personalized talk track', 'Summary', 'What went well', 'Required improvements', 'Recommendation'
 ];
 
+var SCORING_SYSTEM_PROMPT = [
+  'Score a Dialpad SMB Contact Center capstone demo. Required score is 100 points.',
+  '',
+  'A. Talk Track (50 pts): Opening/SMB (10), Phone call (6), AI Transcripts (8), Coach Cards (8), Analytics (6), Monitoring (6), Whisper/barge/takeover (6).',
+  'B. Visual Evidence (40 pts): Contact center (7), AI Transcripts (7), Coach Cards (7), Analytics (6), Monitoring (7), Whisper/barge/takeover (6).',
+  'C. Completeness (10 pts): Transcript (5), Frame analysis (5).',
+  'Extra Credit (up to 15): CSAT (3), Scorecards (3), Playbooks (3), Custom Moments (3), Personalized talk (3).',
+  '',
+  'Evidence: Evidence verified | Mentioned only | Missing | Unable to assess.',
+  'Pass: Strong Pass (90+) | Pass (75-89) | Needs Practice (60-74) | Redo Required (below 60).',
+  '',
+  'Point values in each breakdown must stay within the ranges above, and the totals must add up.',
+  'requiredScore = sum of scoreBreakdown; finalScore = requiredScore + extraCredit.'
+].join('\n');
+
+var FRAME_PROMPT =
+  'These are screenshots sampled from a Dialpad SMB Contact Center demo recording. For each frame, list any ' +
+  'visible evidence of these categories: contact center call UI, AI Transcripts, AI Live Coach Cards, Analytics, ' +
+  'live monitoring/listen, whisper/barge/takeover, Live CSAT/sentiment, AI Scorecards, AI Playbooks, Custom Moments. ' +
+  'Only report what is actually visible on screen. Use the frame labels given above each image.';
+
+// ---------- JSON schemas for Claude's structured output ----------
+
+function intFields_(names) {
+  var props = {};
+  names.forEach(function (n) { props[n] = { type: 'integer' }; });
+  return { type: 'object', properties: props, required: names, additionalProperties: false };
+}
+
+var CHECKLIST_KEYS = ['contactCenterCall', 'aiTranscripts', 'aiLiveCoachCards', 'analyticsOverview', 'liveMonitoringListen', 'whisperBargeTakeover'];
+var EVIDENCE_LABELS = ['Evidence verified', 'Mentioned only', 'Missing', 'Unable to assess'];
+
+var FRAME_SCHEMA = {
+  type: 'object',
+  properties: {
+    evidence: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          category: { type: 'string' },
+          confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+          frame: { type: 'string' },
+          description: { type: 'string' }
+        },
+        required: ['category', 'confidence', 'frame', 'description'],
+        additionalProperties: false
+      }
+    }
+  },
+  required: ['evidence'],
+  additionalProperties: false
+};
+
+var SCORE_SCHEMA = (function () {
+  var checklistProps = {};
+  CHECKLIST_KEYS.forEach(function (k) { checklistProps[k] = { type: 'string', enum: EVIDENCE_LABELS }; });
+  return {
+    type: 'object',
+    properties: {
+      requiredScore: { type: 'integer' },
+      extraCredit: { type: 'integer' },
+      finalScore: { type: 'integer' },
+      result: { type: 'string', enum: ['Strong Pass', 'Pass', 'Needs Practice', 'Redo Required'] },
+      assessmentSummary: { type: 'string' },
+      scoreBreakdown: intFields_([
+        'openingAndSmbContext', 'contactCenterCallTalkTrack', 'aiTranscriptsTalkTrack',
+        'aiLiveCoachCardsTalkTrack', 'analyticsTalkTrack', 'liveMonitoringTalkTrack',
+        'whisperBargeTakeoverTalkTrack', 'visualEvidence', 'submissionCompleteness'
+      ]),
+      visualEvidenceBreakdown: intFields_(CHECKLIST_KEYS),
+      requiredDemoChecklist: { type: 'object', properties: checklistProps, required: CHECKLIST_KEYS, additionalProperties: false },
+      extraCreditBreakdown: intFields_(['liveCsatOrSentiment', 'aiScorecards', 'aiPlaybooks', 'customMoments', 'personalizedTalkTrack']),
+      whatWentWell: { type: 'array', items: { type: 'string' } },
+      requiredImprovements: { type: 'array', items: { type: 'string' } },
+      finalRecommendation: { type: 'string' },
+      screenshotSummaryForSubmission: { type: 'string' }
+    },
+    required: [
+      'requiredScore', 'extraCredit', 'finalScore', 'result', 'assessmentSummary', 'scoreBreakdown',
+      'visualEvidenceBreakdown', 'requiredDemoChecklist', 'extraCreditBreakdown', 'whatWentWell',
+      'requiredImprovements', 'finalRecommendation', 'screenshotSummaryForSubmission'
+    ],
+    additionalProperties: false
+  };
+})();
+
+// ---------- Web app entry points ----------
+
+function doGet() {
+  return json_({ ok: true, service: 'capstone-scorer' });
+}
+
 function doPost(e) {
-  var data = JSON.parse(e.postData.contents);
-  var secret = PropertiesService.getScriptProperties().getProperty('SHEET_SECRET');
-  if (!secret || data.secret !== secret) {
-    return json_({ ok: false, error: 'bad secret' });
+  try {
+    var req = JSON.parse(e.postData.contents);
+    var props = PropertiesService.getScriptProperties();
+    var code = props.getProperty('ACCESS_CODE');
+    if (!code || req.accessCode !== code) return json_({ ok: false, error: 'Invalid access code.' });
+
+    if (req.action === 'checkCode') return json_({ ok: true });
+    if (req.action === 'analyzeFrames') return json_({ ok: true, result: analyzeFrames_(req.frames || []) });
+    if (req.action === 'score') {
+      var score = scoreSubmission_(req);
+      appendRow_(req, score, '');
+      return json_({ ok: true, score: score });
+    }
+    if (req.action === 'logFailure') {
+      appendRow_(req, null, String(req.error || 'Unknown error').slice(0, 1000));
+      return json_({ ok: true });
+    }
+    return json_({ ok: false, error: 'Unknown action.' });
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message || err) });
   }
+}
+
+// ---------- Claude calls ----------
+
+function analyzeFrames_(frames) {
+  if (!frames.length) return { evidence: [] };
+  var content = [];
+  frames.forEach(function (f) {
+    content.push({ type: 'text', text: 'Frame ' + f.label });
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: f.data } });
+  });
+  content.push({ type: 'text', text: FRAME_PROMPT });
+  return callClaude_(content, FRAME_SCHEMA, null, 'low');
+}
+
+function scoreSubmission_(req) {
+  var payload = {
+    learnerName: req.learnerName,
+    partnerTeam: req.partnerTeam,
+    videoFilename: req.videoFilename,
+    transcript: req.transcript || '',
+    frameAnalysis: req.frameAnalysis || {}
+  };
+  return callClaude_(JSON.stringify(payload), SCORE_SCHEMA, SCORING_SYSTEM_PROMPT, 'low');
+}
+
+function callClaude_(content, schema, system, effort) {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('ANTHROPIC_API_KEY');
+  if (!key) throw new Error('ANTHROPIC_API_KEY is not set in Script properties.');
+  var body = {
+    model: props.getProperty('CLAUDE_MODEL') || DEFAULT_MODEL,
+    max_tokens: 16000,
+    fallbacks: 'default',
+    output_config: { effort: effort, format: { type: 'json_schema', schema: schema } },
+    messages: [{ role: 'user', content: content }]
+  };
+  if (system) body.system = system;
+
+  var resp = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'x-api-key': key,
+      'anthropic-version': '2026-10-21',
+      'anthropic-beta': 'server-side-fallback-2026-07-01'
+    },
+    payload: JSON.stringify(body),
+    muteHttpExceptions: true
+  });
+  var status = resp.getResponseCode();
+  var data = JSON.parse(resp.getContentText());
+  if (status !== 200) throw new Error('Claude API error ' + status + ': ' + ((data.error && data.error.message) || resp.getContentText().slice(0, 300)));
+  if (data.stop_reason === 'refusal') throw new Error('Claude declined to process this request.');
+  if (data.stop_reason === 'max_tokens') throw new Error('Claude response was cut off.');
+  var text = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+  return JSON.parse(text);
+}
+
+// ---------- Sheet ----------
+
+function appendRow_(req, score, error) {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(HEADERS);
     sheet.setFrozenRows(1);
   }
-  var s = data.score || {};
+  var s = score || {};
   var b = s.scoreBreakdown || {}, v = s.visualEvidenceBreakdown || {};
   var c = s.requiredDemoChecklist || {}, x = s.extraCreditBreakdown || {};
   var list = function (a) { return (a || []).map(function (t, i) { return (i + 1) + '. ' + t; }).join('\n'); };
   sheet.appendRow([
-    data.scoredAt, data.submittedAt, data.submissionId, data.learnerName, data.learnerEmail, data.partnerTeam,
-    data.recordingLink, data.videoFilename, data.status, data.error,
+    new Date().toISOString(), req.submittedAt || '', req.submissionId || '', req.learnerName || '', req.learnerEmail || '',
+    req.partnerTeam || '', req.recordingLink || '', req.videoFilename || '', error ? 'failed' : 'complete', error,
     s.result, s.requiredScore, s.extraCredit, s.finalScore,
     b.openingAndSmbContext, b.contactCenterCallTalkTrack, b.aiTranscriptsTalkTrack,
     b.aiLiveCoachCardsTalkTrack, b.analyticsTalkTrack, b.liveMonitoringTalkTrack,
@@ -44,7 +227,6 @@ function doPost(e) {
     x.liveCsatOrSentiment, x.aiScorecards, x.aiPlaybooks, x.customMoments, x.personalizedTalkTrack,
     s.assessmentSummary, list(s.whatWentWell), list(s.requiredImprovements), s.finalRecommendation
   ]);
-  return json_({ ok: true });
 }
 
 function json_(obj) {
