@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      VISION_MODEL: claude-opus-5-5
+      SCORING_MODEL: claude-opus-5-5
+      FRAME_EVERY_SECONDS: "30"
+      MAX_FRAMES_TO_ANALYZE: "16"
+      AUDIO_SEGMENT_SECONDS: "900"
+    volumes:
+      - ./data:/data
