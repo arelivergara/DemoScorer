@@ -4,8 +4,8 @@ A website (hosted free on GitHub Pages) where learners upload a recorded demo an
 
 ## How it works
 
-1. **In the learner's browser:** screenshots are taken from the video (up to 16) and the audio is transcribed with Whisper running locally in the browser. The video never leaves their computer.
-2. **Google Apps Script** (attached to the score sheet) receives the screenshots and transcript, calls OpenAI (`gpt-5.6-terra` by default) with the API key it keeps secret, and appends the result to the sheet.
+1. **In the learner's browser:** screenshots are taken from the video (up to 16) and the audio is extracted and split into 4-minute WAV chunks. The video file itself is never uploaded.
+2. **Google Apps Script** (attached to the score sheet) sends the audio to OpenAI for transcription (`gpt-4o-transcribe`), then sends the screenshots and transcript to OpenAI (`gpt-5.6-terra` by default) with the API key it keeps secret, and appends the result to the sheet.
 3. The score report is shown to the learner to screenshot.
 
 ```
@@ -23,6 +23,7 @@ google-sheet/Code.gs      the Apps Script: access code check, OpenAI calls, shee
    - `OPENAI_API_KEY` – your OpenAI API key
    - `ACCESS_CODE` – the code learners must type on the site
    - `OPENAI_MODEL` – optional, defaults to `gpt-5.6-terra`
+   - `OPENAI_TRANSCRIBE_MODEL` – optional, defaults to `gpt-4o-transcribe`
 3. **Deploy > New deployment > Web app**. Execute as: **Me**. Who has access: **Anyone**. Authorize, then copy the **Web app URL** (ends in `/exec`).
 
 After editing the script later, use **Deploy > Manage deployments > Edit > New version** so the same URL picks up the change.
@@ -85,7 +86,6 @@ This app is much stronger than a Custom GPT for video ingestion, but automated s
 For best results:
 
 - Use Chrome or Edge on a laptop/desktop; keep the tab open until scoring finishes.
-- The first run downloads the speech model (~80 MB); later runs reuse it.
 
 - Ask learners to record at 1080p.
 - Ask them to zoom browser/UI to 110-125%.

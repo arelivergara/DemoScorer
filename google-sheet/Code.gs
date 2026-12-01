@@ -9,10 +9,16 @@
  *   OPENAI_API_KEY     (required)
  *   ACCESS_CODE        (required – learners type this on the site)
  *   OPENAI_MODEL       (optional, default gpt-5.6-terra)
+ *   OPENAI_TRANSCRIBE_MODEL (optional, default gpt-4o-transcribe)
  * Then Deploy > New deployment > Web app, Execute as: Me, Who has access: Anyone.
  */
 
 var DEFAULT_MODEL = 'gpt-5.6-terra';
+var DEFAULT_TRANSCRIBE_MODEL = 'gpt-4o-transcribe';
+var TRANSCRIBE_PROMPT =
+  'This is a Dialpad SMB Contact Center capstone demo. The learner may mention AI Transcripts, ' +
+  'AI Live Coach Cards, Real-Time Assist, Analytics, live monitoring, whisper, barge, takeover, ' +
+  'AI Scorecards, AI Playbooks, Custom Moments, Live CSAT, and SMB customer pain points.';
 
 var HEADERS = [
   'Scored at', 'Submitted at', 'Submission ID', 'Learner name', 'Learner email', 'Partner / team',
@@ -130,6 +136,7 @@ function doPost(e) {
     if (!code || req.accessCode !== code) return json_({ ok: false, error: 'Invalid access code.' });
 
     if (req.action === 'checkCode') return json_({ ok: true });
+    if (req.action === 'transcribe') return json_({ ok: true, text: transcribe_(req.audio) });
     if (req.action === 'analyzeFrames') return json_({ ok: true, result: analyzeFrames_(req.frames || []) });
     if (req.action === 'score') {
       var score = scoreSubmission_(req);
@@ -147,6 +154,29 @@ function doPost(e) {
 }
 
 // ---------- OpenAI calls ----------
+
+function transcribe_(audioBase64) {
+  if (!audioBase64) throw new Error('No audio received.');
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('OPENAI_API_KEY');
+  if (!key) throw new Error('OPENAI_API_KEY is not set in Script properties.');
+  var blob = Utilities.newBlob(Utilities.base64Decode(audioBase64), 'audio/wav', 'chunk.wav');
+  var resp = UrlFetchApp.fetch('https://api.openai.com/v1/audio/transcriptions', {
+    method: 'post',
+    headers: { Authorization: 'Bearer ' + key },
+    payload: {
+      file: blob,
+      model: props.getProperty('OPENAI_TRANSCRIBE_MODEL') || DEFAULT_TRANSCRIBE_MODEL,
+      prompt: TRANSCRIBE_PROMPT,
+      response_format: 'json'
+    },
+    muteHttpExceptions: true
+  });
+  var text = resp.getContentText();
+  var data = JSON.parse(text);
+  if (resp.getResponseCode() !== 200) throw new Error('OpenAI transcription error ' + resp.getResponseCode() + ': ' + ((data.error && data.error.message) || text.slice(0, 300)));
+  return (data.text || '').trim();
+}
 
 function analyzeFrames_(frames) {
   if (!frames.length) return { evidence: [] };

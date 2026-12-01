@@ -1,31 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { callScript } from './api.js';
-import { extractAudio, extractFrames } from './media.js';
+import { audioChunks, extractAudio, extractFrames } from './media.js';
 
 const STEPS = [
   ['check', 'Checking access code'],
   ['frames', 'Capturing screenshots from the video'],
   ['audio', 'Extracting audio'],
-  ['model', 'Loading speech-to-text model (first time only)'],
   ['transcribe', 'Transcribing the talk track'],
   ['analyze', 'Reviewing screenshots with AI'],
   ['score', 'Scoring against the rubric'],
 ];
-
-function transcribe(audio, onUpdate) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./whisper.worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = ({ data }) => {
-      if (data.type === 'done') { worker.terminate(); resolve(data.text); }
-      else if (data.type === 'error') { worker.terminate(); reject(new Error(`Transcription failed: ${data.message}`)); }
-      else onUpdate(data);
-    };
-    worker.onerror = (e) => { worker.terminate(); reject(new Error(`Transcription failed: ${e.message}`)); };
-    worker.postMessage({ audio }, [audio.buffer]);
-  });
-}
 
 function ResultCard({ submission }) {
   const score = submission?.score;
@@ -109,8 +95,7 @@ function App() {
   const [detail, setDetail] = useState('');
   const [error, setError] = useState('');
   const [submission, setSubmission] = useState(null);
-  const downloads = useRef({});
-
+  
   const canSubmit = useMemo(
     () => form.learner_name && form.learner_email && form.access_code && video && !running,
     [form, video, running],
@@ -132,7 +117,6 @@ function App() {
     setError('');
     setSubmission(null);
     setRunning(true);
-    downloads.current = {};
     const base = {
       accessCode: form.access_code.trim(),
       submissionId: crypto.randomUUID(),
@@ -155,19 +139,18 @@ function App() {
       setStep('audio'); setDetail('');
       const audio = await extractAudio(video);
 
-      setStep('model');
-      const transcript = await transcribe(audio, (msg) => {
-        if (msg.type === 'download') {
-          downloads.current[msg.file] = msg;
-          const all = Object.values(downloads.current);
-          const loaded = all.reduce((a, d) => a + d.loaded, 0), total = all.reduce((a, d) => a + d.total, 0);
-          setDetail(`${Math.round(loaded / 1e6)} / ${Math.round(total / 1e6)} MB`);
-        } else if (msg.type === 'ready') {
-          setStep('transcribe'); setDetail('');
-        } else if (msg.type === 'progress') {
-          setStep('transcribe'); setDetail(`${Math.round((msg.done / msg.total) * 100)}%`);
-        }
-      });
+      setStep('transcribe');
+      const chunks = audioChunks(audio);
+      let done = 0;
+      setDetail(`0 / ${chunks.length}`);
+      const texts = await Promise.all(chunks.map(async (chunk) => {
+        const { text } = await callScript('transcribe', { accessCode: base.accessCode, audio: chunk });
+        done += 1;
+        setDetail(`${done} / ${chunks.length}`);
+        return text;
+      }));
+      const transcript = texts.filter(Boolean).join(' ');
+      if (!transcript.trim()) throw new Error('No speech was found in the recording. Check that the video has audio.');
 
       setStep('analyze'); setDetail('');
       const batches = [];
@@ -200,8 +183,8 @@ function App() {
         <p className="eyebrow">Dialpad SMB Enablement</p>
         <h1>Capstone Video Scorer</h1>
         <p>
-          Upload your recorded demo. Your browser captures screenshots and transcribes the talk track,
-          then AI scores it against the Dialpad SMB capstone rubric. Your video is never uploaded or stored.
+          Upload your recorded demo. Your browser captures screenshots and the audio,
+          then AI transcribes your talk track and scores it against the Dialpad SMB capstone rubric. The video itself is never uploaded or stored.
         </p>
       </section>
 
@@ -220,7 +203,7 @@ function App() {
             <input type="file" accept="video/*,.mp4,.mov,.m4v,.webm" onChange={e => setVideo(e.target.files?.[0] || null)} required />
           </label>
           <p className="note">
-            Use Chrome or Edge on a laptop or desktop. Scoring takes about 5–15 minutes for a 10-minute demo; keep this tab open until it finishes.
+            Use Chrome or Edge on a laptop or desktop. Scoring usually takes a few minutes; keep this tab open until it finishes.
           </p>
           <button disabled={!canSubmit}>{running ? 'Scoring...' : 'Score my demo'}</button>
         </form>
